@@ -20,6 +20,9 @@ module mpu6050_i2c(
     parameter retry_delay   = 500000;   // delay retry sau loi ~10ms @50MHz
     parameter transaction_timeout = 5000000; // timeout moi transaction ~100ms @50MHz
     parameter read_error_reinit_threshold = 8; // so lan loi doc lien tiep truoc khi re-init
+    parameter frame_glitch_reinit_threshold = 8; // so khung glitch lien tiep truoc khi re-init
+    parameter [16:0] GLITCH_ACCEL_DELTA_THR = 17'd8192;
+    parameter [16:0] GLITCH_GYRO_DELTA_THR  = 17'd12288;
 
     // Tham so cau hinh MPU6050
     parameter [7:0] CFG_SMPLRT_DIV   = 8'd7;   // Fs = 1kHz/(1+CFG_SMPLRT_DIV) khi DLPF bat
@@ -58,6 +61,8 @@ module mpu6050_i2c(
     reg [31:0] trans_timer;
     reg        startup_done;
     reg [3:0]  read_error_streak;
+    reg [2:0]  frame_glitch_streak;
+    reg        have_prev_sample;
 
     reg        r_w;
     reg [7:0]  reg_addr;
@@ -71,6 +76,71 @@ module mpu6050_i2c(
     wire        readbytedone;
     wire        done;
     wire        ack_error;
+
+    // Raw words from current 14-byte burst: Accel(6) + Temp(2) + Gyro(6)
+    wire [15:0] rd_accel_x = data_rd[111:96];
+    wire [15:0] rd_accel_y = data_rd[95:80];
+    wire [15:0] rd_accel_z = data_rd[79:64];
+    wire [15:0] rd_gyro_x  = data_rd[47:32];
+    wire [15:0] rd_gyro_y  = data_rd[31:16];
+    wire [15:0] rd_gyro_z  = data_rd[15:0];
+
+    wire sat_ax = (rd_accel_x == 16'h7fff) || (rd_accel_x == 16'h8000);
+    wire sat_ay = (rd_accel_y == 16'h7fff) || (rd_accel_y == 16'h8000);
+    wire sat_az = (rd_accel_z == 16'h7fff) || (rd_accel_z == 16'h8000);
+    wire sat_gx = (rd_gyro_x  == 16'h7fff) || (rd_gyro_x  == 16'h8000);
+    wire sat_gy = (rd_gyro_y  == 16'h7fff) || (rd_gyro_y  == 16'h8000);
+    wire sat_gz = (rd_gyro_z  == 16'h7fff) || (rd_gyro_z  == 16'h8000);
+    wire [3:0] sat_word_count = sat_ax + sat_ay + sat_az + sat_gx + sat_gy + sat_gz;
+
+    wire [15:0] abs_ax = rd_accel_x[15] ? (~rd_accel_x + 1'b1) : rd_accel_x;
+    wire [15:0] abs_ay = rd_accel_y[15] ? (~rd_accel_y + 1'b1) : rd_accel_y;
+    wire [15:0] abs_az = rd_accel_z[15] ? (~rd_accel_z + 1'b1) : rd_accel_z;
+    wire [15:0] abs_gx = rd_gyro_x[15]  ? (~rd_gyro_x  + 1'b1) : rd_gyro_x;
+    wire [15:0] abs_gy = rd_gyro_y[15]  ? (~rd_gyro_y  + 1'b1) : rd_gyro_y;
+    wire [15:0] abs_gz = rd_gyro_z[15]  ? (~rd_gyro_z  + 1'b1) : rd_gyro_z;
+
+    // Magnitudes near full-scale across many channels are very unlikely in normal motion.
+    wire large_ax = (abs_ax >= 16'h7000);
+    wire large_ay = (abs_ay >= 16'h7000);
+    wire large_az = (abs_az >= 16'h7000);
+    wire large_gx = (abs_gx >= 16'h7000);
+    wire large_gy = (abs_gy >= 16'h7000);
+    wire large_gz = (abs_gz >= 16'h7000);
+    wire [3:0] large_word_count = large_ax + large_ay + large_az + large_gx + large_gy + large_gz;
+
+    // Corrupted I2C frame heuristic: require stronger evidence to avoid false positives.
+    function [16:0] abs_diff_16;
+        input [15:0] a;
+        input [15:0] b;
+        reg   signed [16:0] d;
+        begin
+            d = $signed({a[15], a}) - $signed({b[15], b});
+            if (d < 0)
+                abs_diff_16 = $unsigned(-d);
+            else
+                abs_diff_16 = $unsigned(d);
+        end
+    endfunction
+
+    wire [16:0] d_ax = abs_diff_16(rd_accel_x, accel_x_r);
+    wire [16:0] d_ay = abs_diff_16(rd_accel_y, accel_y_r);
+    wire [16:0] d_az = abs_diff_16(rd_accel_z, accel_z_r);
+    wire [16:0] d_gx = abs_diff_16(rd_gyro_x,  gyro_x_r);
+    wire [16:0] d_gy = abs_diff_16(rd_gyro_y,  gyro_y_r);
+    wire [16:0] d_gz = abs_diff_16(rd_gyro_z,  gyro_z_r);
+
+    wire jump_ax = (d_ax >= GLITCH_ACCEL_DELTA_THR);
+    wire jump_ay = (d_ay >= GLITCH_ACCEL_DELTA_THR);
+    wire jump_az = (d_az >= GLITCH_ACCEL_DELTA_THR);
+    wire jump_gx = (d_gx >= GLITCH_GYRO_DELTA_THR);
+    wire jump_gy = (d_gy >= GLITCH_GYRO_DELTA_THR);
+    wire jump_gz = (d_gz >= GLITCH_GYRO_DELTA_THR);
+    wire [3:0] jump_word_count = jump_ax + jump_ay + jump_az + jump_gx + jump_gy + jump_gz;
+
+    wire frame_glitch_level = (sat_word_count >= 4'd3) || (large_word_count >= 4'd5);
+    wire frame_glitch_jump  = have_prev_sample && (jump_word_count >= 4'd4);
+    wire frame_glitch = frame_glitch_level || frame_glitch_jump;
 
     reg [15:0] accel_x_r;
     reg [15:0] accel_y_r;
@@ -123,6 +193,8 @@ module mpu6050_i2c(
             trans_timer  <= 32'd0;
             startup_done <= 1'b0;
             read_error_streak <= 4'd0;
+            frame_glitch_streak <= 3'd0;
+            have_prev_sample <= 1'b0;
             r_w          <= 1'b0;
             reg_addr     <= 8'h00;
             data_wr      <= 8'h00;
@@ -221,6 +293,8 @@ module mpu6050_i2c(
                             init_done_r <= 1'b1;
                             error_r      <= 1'b0;
                             read_error_streak <= 4'd0;
+                            frame_glitch_streak <= 3'd0;
+                            have_prev_sample <= 1'b0;
                             cnt_delay   <= 32'd0;
                             state       <= WAIT_SAMPLE;
                         end else begin
@@ -259,6 +333,7 @@ module mpu6050_i2c(
                     if (ack_error) begin
                         error_r <= 1'b1;
                         cnt_delay <= 32'd0;
+                        frame_glitch_streak <= 3'd0;
                         if (read_error_streak >= read_error_reinit_threshold - 1) begin
                             // Loi doc thoang qua thi chi retry doc; chi re-init neu loi lien tiep qua nguong.
                             init_done_r <= 1'b0;
@@ -272,23 +347,41 @@ module mpu6050_i2c(
                         trans_timer <= 32'd0;
                         error_r      <= 1'b0;
                         init_done_r  <= 1'b1;
-                        read_error_streak <= 4'd0;
-                        // data_rd[111:0]: 14 bytes, MSB first
-                        // Byte 0-5: Accel X,Y,Z (bits 111:64)
-                        // Byte 6-7: Temperature (bits 63:48) - bo qua
-                        // Byte 8-13: Gyro X,Y,Z (bits 47:0)
-                        accel_x_r    <= data_rd[111:96];
-                        accel_y_r    <= data_rd[95:80];
-                        accel_z_r    <= data_rd[79:64];
-                        gyro_x_r     <= data_rd[47:32];
-                        gyro_y_r     <= data_rd[31:16];
-                        gyro_z_r     <= data_rd[15:0];
-                        data_valid_r <= 1'b1;
-                        sample_count_r <= sample_count_r + 1'b1;
-                        state        <= WAIT_SAMPLE;
+                        if (!frame_glitch) begin
+                            read_error_streak <= 4'd0;
+                            frame_glitch_streak <= 3'd0;
+                            // data_rd[111:0]: 14 bytes, MSB first
+                            // Byte 0-5: Accel X,Y,Z (bits 111:64)
+                            // Byte 6-7: Temperature (bits 63:48) - bo qua
+                            // Byte 8-13: Gyro X,Y,Z (bits 47:0)
+                            accel_x_r    <= rd_accel_x;
+                            accel_y_r    <= rd_accel_y;
+                            accel_z_r    <= rd_accel_z;
+                            gyro_x_r     <= rd_gyro_x;
+                            gyro_y_r     <= rd_gyro_y;
+                            gyro_z_r     <= rd_gyro_z;
+                            data_valid_r <= 1'b1;
+                            sample_count_r <= sample_count_r + 1'b1;
+                            have_prev_sample <= 1'b1;
+                            state        <= WAIT_SAMPLE;
+                        end else begin
+                            read_error_streak <= 4'd0;
+                            cnt_delay <= 32'd0;
+                            if (frame_glitch_streak >= frame_glitch_reinit_threshold - 1) begin
+                                // Glitch-only recovery: re-init quietly, do not raise hard error flag.
+                                error_r <= 1'b0;
+                                init_done_r <= 1'b0;
+                                frame_glitch_streak <= 3'd0;
+                                state <= IDLE;
+                            end else begin
+                                frame_glitch_streak <= frame_glitch_streak + 1'b1;
+                                state <= WAIT_SAMPLE;
+                            end
+                        end
                     end else if (trans_timer >= transaction_timeout - 1) begin
                         error_r <= 1'b1;
                         cnt_delay <= 32'd0;
+                        frame_glitch_streak <= 3'd0;
                         if (read_error_streak >= read_error_reinit_threshold - 1) begin
                             init_done_r <= 1'b0;
                             read_error_streak <= 4'd0;
