@@ -2,7 +2,7 @@ set_global_assignment -entity "example" -library "example" -name IP_TOOL_NAME "Q
 set_global_assignment -entity "example" -library "example" -name IP_TOOL_VERSION "17.1"
 set_global_assignment -entity "example" -library "example" -name IP_TOOL_ENV "Qsys"
 set_global_assignment -library "example" -name SOPCINFO_FILE [file join $::quartus(qip_path) "../../example.sopcinfo"]
-set_global_assignment -entity "example" -library "example" -name SLD_INFO "QSYS_NAME example HAS_SOPCINFO 1 GENERATION_ID 1775506031"
+set_global_assignment -entity "example" -library "example" -name SLD_INFO "QSYS_NAME example HAS_SOPCINFO 1 GENERATION_ID 1776624763"
 set_global_assignment -library "example" -name MISC_FILE [file join $::quartus(qip_path) "../example.cmp"]
 set_global_assignment -library "example" -name SLD_FILE [file join $::quartus(qip_path) "example.regmap"]
 set_global_assignment -library "example" -name SLD_FILE [file join $::quartus(qip_path) "example.debuginfo"]
@@ -16,7 +16,7 @@ set_global_assignment -entity "example" -library "example" -name IP_COMPONENT_DI
 set_global_assignment -entity "example" -library "example" -name IP_COMPONENT_REPORT_HIERARCHY "On"
 set_global_assignment -entity "example" -library "example" -name IP_COMPONENT_INTERNAL "Off"
 set_global_assignment -entity "example" -library "example" -name IP_COMPONENT_VERSION "MS4w"
-set_global_assignment -entity "example" -library "example" -name IP_COMPONENT_PARAMETER "QVVUT19HRU5FUkFUSU9OX0lE::MTc3NTUwNjAzMQ==::QXV0byBHRU5FUkFUSU9OX0lE"
+set_global_assignment -entity "example" -library "example" -name IP_COMPONENT_PARAMETER "QVVUT19HRU5FUkFUSU9OX0lE::MTc3NjYyNDc2Mw==::QXV0byBHRU5FUkFUSU9OX0lE"
 set_global_assignment -entity "example" -library "example" -name IP_COMPONENT_PARAMETER "QVVUT19ERVZJQ0VfRkFNSUxZ::TUFYIDEw::QXV0byBERVZJQ0VfRkFNSUxZ"
 set_global_assignment -entity "example" -library "example" -name IP_COMPONENT_PARAMETER "QVVUT19ERVZJQ0U=::MTBNNTBEQUY0ODRDN0c=::QXV0byBERVZJQ0U="
 set_global_assignment -entity "example" -library "example" -name IP_COMPONENT_PARAMETER "QVVUT19ERVZJQ0VfU1BFRURHUkFERQ==::Nw==::QXV0byBERVZJQ0VfU1BFRURHUkFERQ=="

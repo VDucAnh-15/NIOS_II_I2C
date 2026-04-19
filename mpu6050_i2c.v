@@ -1,6 +1,12 @@
 module mpu6050_i2c(
     input  wire        clk_sys,
     input  wire        rst,
+    input  wire        cfg_enable,
+    input  wire        cfg_start,
+    input  wire [31:0] cfg_mpu_cfg0,
+    input  wire [31:0] cfg_mpu_cfg1,
+    input  wire [31:0] cfg_mpu_cfg2,
+    input  wire [31:0] cfg_mpu_cfg3,
     output wire [15:0] accel_x,
     output wire [15:0] accel_y,
     output wire [15:0] accel_z,
@@ -60,9 +66,18 @@ module mpu6050_i2c(
     reg [31:0] cnt_delay;
     reg [31:0] trans_timer;
     reg        startup_done;
+    reg        run_armed;
     reg [3:0]  read_error_streak;
     reg [2:0]  frame_glitch_streak;
     reg        have_prev_sample;
+    reg [7:0]  cfg_smplrt_div_r;
+    reg [2:0]  cfg_dlpf_cfg_r;
+    reg [1:0]  cfg_accel_fs_sel_r;
+    reg [1:0]  cfg_gyro_fs_sel_r;
+    reg [7:0]  cfg_int_enable_r;
+    reg [31:0] sample_delay_r;
+    reg [16:0] glitch_accel_delta_thr_r;
+    reg [16:0] glitch_gyro_delta_thr_r;
 
     reg        r_w;
     reg [7:0]  reg_addr;
@@ -130,12 +145,12 @@ module mpu6050_i2c(
     wire [16:0] d_gy = abs_diff_16(rd_gyro_y,  gyro_y_r);
     wire [16:0] d_gz = abs_diff_16(rd_gyro_z,  gyro_z_r);
 
-    wire jump_ax = (d_ax >= GLITCH_ACCEL_DELTA_THR);
-    wire jump_ay = (d_ay >= GLITCH_ACCEL_DELTA_THR);
-    wire jump_az = (d_az >= GLITCH_ACCEL_DELTA_THR);
-    wire jump_gx = (d_gx >= GLITCH_GYRO_DELTA_THR);
-    wire jump_gy = (d_gy >= GLITCH_GYRO_DELTA_THR);
-    wire jump_gz = (d_gz >= GLITCH_GYRO_DELTA_THR);
+    wire jump_ax = (d_ax >= glitch_accel_delta_thr_r);
+    wire jump_ay = (d_ay >= glitch_accel_delta_thr_r);
+    wire jump_az = (d_az >= glitch_accel_delta_thr_r);
+    wire jump_gx = (d_gx >= glitch_gyro_delta_thr_r);
+    wire jump_gy = (d_gy >= glitch_gyro_delta_thr_r);
+    wire jump_gz = (d_gz >= glitch_gyro_delta_thr_r);
     wire [3:0] jump_word_count = jump_ax + jump_ay + jump_az + jump_gx + jump_gy + jump_gz;
 
     wire frame_glitch_level = (sat_word_count >= 4'd3) || (large_word_count >= 4'd5);
@@ -192,9 +207,18 @@ module mpu6050_i2c(
             cnt_delay    <= 32'd0;
             trans_timer  <= 32'd0;
             startup_done <= 1'b0;
+            run_armed    <= 1'b0;
             read_error_streak <= 4'd0;
             frame_glitch_streak <= 3'd0;
             have_prev_sample <= 1'b0;
+            cfg_smplrt_div_r <= CFG_SMPLRT_DIV;
+            cfg_dlpf_cfg_r <= CFG_DLPF_CFG;
+            cfg_accel_fs_sel_r <= CFG_ACCEL_FS_SEL;
+            cfg_gyro_fs_sel_r <= CFG_GYRO_FS_SEL;
+            cfg_int_enable_r <= CFG_INT_ENABLE;
+            sample_delay_r <= sample_delay;
+            glitch_accel_delta_thr_r <= GLITCH_ACCEL_DELTA_THR;
+            glitch_gyro_delta_thr_r <= GLITCH_GYRO_DELTA_THR;
             r_w          <= 1'b0;
             reg_addr     <= 8'h00;
             data_wr      <= 8'h00;
@@ -215,193 +239,231 @@ module mpu6050_i2c(
             stopfr       <= 1'b0;
             data_valid_r <= 1'b0;
 
-            case (state)
-                IDLE: begin
-                    trans_timer <= 32'd0;
-                    if (!startup_done) begin
-                        if (cnt_delay >= startup_delay - 1) begin
-                            cnt_delay    <= 32'd0;
-                            startup_done <= 1'b1;
-                            cfg_step     <= CFG_STEP_PWR_MGMT_1;
-                            error_r      <= 1'b0;
-                            state        <= CFG_LOAD;
-                        end else begin
-                            cnt_delay <= cnt_delay + 1'b1;
-                        end
-                    end else begin
-                        if (cnt_delay >= retry_delay - 1) begin
-                            cnt_delay <= 32'd0;
-                            cfg_step  <= CFG_STEP_PWR_MGMT_1;
-                            error_r   <= 1'b0;
-                            state     <= CFG_LOAD;
-                        end else begin
-                            cnt_delay <= cnt_delay + 1'b1;
-                        end
-                    end
-                end
-
-                CFG_LOAD: begin
-                    r_w <= 1'b0;
-
-                    case (cfg_step)
-                        CFG_STEP_PWR_MGMT_1: begin
-                            reg_addr <= REG_PWR_MGMT_1;
-                            data_wr  <= 8'h00;
-                        end
-                        CFG_STEP_SMPLRT_DIV: begin
-                            reg_addr <= REG_SMPLRT_DIV;
-                            data_wr  <= CFG_SMPLRT_DIV;
-                        end
-                        CFG_STEP_CONFIG: begin
-                            reg_addr <= REG_CONFIG;
-                            data_wr  <= {5'b00000, CFG_DLPF_CFG};
-                        end
-                        CFG_STEP_GYRO_CONFIG: begin
-                            reg_addr <= REG_GYRO_CONFIG;
-                            data_wr  <= {3'b000, CFG_GYRO_FS_SEL, 3'b000};
-                        end
-                        CFG_STEP_ACCEL_CONFIG: begin
-                            reg_addr <= REG_ACCEL_CONFIG;
-                            data_wr  <= {3'b000, CFG_ACCEL_FS_SEL, 3'b000};
-                        end
-                        default: begin
-                            reg_addr <= REG_INT_ENABLE;
-                            data_wr  <= CFG_INT_ENABLE;
-                        end
-                    endcase
-
-                    state <= CFG_REQ;
-                end
-
-                CFG_REQ: begin
-                    r_w     <= 1'b0;
-                    stopfr  <= 1'b1;
-                    startfr <= 1'b1;
-                    trans_timer <= 32'd0;
-                    state   <= CFG_WAIT;
-                end
-
-                CFG_WAIT: begin
-                    if (ack_error) begin
-                        error_r <= 1'b1;
-                        init_done_r <= 1'b0;
-                        cnt_delay <= 32'd0;
-                        state   <= ERROR_ST;
-                    end else if (done) begin
+            if (!cfg_enable) begin
+                state                <= IDLE;
+                cfg_step             <= CFG_STEP_PWR_MGMT_1;
+                cnt_delay            <= 32'd0;
+                trans_timer          <= 32'd0;
+                startup_done         <= 1'b0;
+                run_armed            <= 1'b0;
+                read_error_streak    <= 4'd0;
+                frame_glitch_streak  <= 3'd0;
+                have_prev_sample     <= 1'b0;
+                r_w                  <= 1'b0;
+                reg_addr             <= 8'h00;
+                data_wr              <= 8'h00;
+                init_done_r          <= 1'b0;
+                error_r              <= 1'b0;
+            end else if (cfg_start) begin
+                cfg_smplrt_div_r        <= cfg_mpu_cfg0[7:0];
+                cfg_dlpf_cfg_r          <= cfg_mpu_cfg0[10:8];
+                cfg_accel_fs_sel_r      <= cfg_mpu_cfg0[12:11];
+                cfg_gyro_fs_sel_r       <= cfg_mpu_cfg0[14:13];
+                cfg_int_enable_r        <= cfg_mpu_cfg0[22:15];
+                sample_delay_r          <= (cfg_mpu_cfg1 != 32'd0) ? cfg_mpu_cfg1 : sample_delay;
+                glitch_accel_delta_thr_r<= (cfg_mpu_cfg2[16:0] != 17'd0) ? cfg_mpu_cfg2[16:0] : GLITCH_ACCEL_DELTA_THR;
+                glitch_gyro_delta_thr_r <= (cfg_mpu_cfg3[16:0] != 17'd0) ? cfg_mpu_cfg3[16:0] : GLITCH_GYRO_DELTA_THR;
+                state                <= IDLE;
+                cfg_step             <= CFG_STEP_PWR_MGMT_1;
+                cnt_delay            <= 32'd0;
+                trans_timer          <= 32'd0;
+                startup_done         <= 1'b0;
+                run_armed            <= 1'b1;
+                read_error_streak    <= 4'd0;
+                frame_glitch_streak  <= 3'd0;
+                have_prev_sample     <= 1'b0;
+                r_w                  <= 1'b0;
+                reg_addr             <= 8'h00;
+                data_wr              <= 8'h00;
+                init_done_r          <= 1'b0;
+                error_r              <= 1'b0;
+                sample_count_r       <= 32'd0;
+            end else begin
+                case (state)
+                    IDLE: begin
                         trans_timer <= 32'd0;
-                        if (cfg_step == CFG_STEP_INT_ENABLE) begin
-                            init_done_r <= 1'b1;
-                            error_r      <= 1'b0;
-                            read_error_streak <= 4'd0;
-                            frame_glitch_streak <= 3'd0;
-                            have_prev_sample <= 1'b0;
-                            cnt_delay   <= 32'd0;
-                            state       <= WAIT_SAMPLE;
-                        end else begin
-                            cfg_step <= cfg_step + 1'b1;
-                            state    <= CFG_LOAD;
-                        end
-                    end else if (trans_timer >= transaction_timeout - 1) begin
-                        error_r <= 1'b1;
-                        init_done_r <= 1'b0;
-                        cnt_delay <= 32'd0;
-                        state <= ERROR_ST;
-                    end else begin
-                        trans_timer <= trans_timer + 1'b1;
-                    end
-                end
-
-                WAIT_SAMPLE: begin
-                    if (cnt_delay >= sample_delay - 1) begin
-                        cnt_delay <= 32'd0;
-                        state     <= READ_REQ;
-                    end else begin
-                        cnt_delay <= cnt_delay + 1'b1;
-                    end
-                end
-
-                READ_REQ: begin
-                    reg_addr <= REG_ACCEL_XOUT_H;
-                    r_w      <= 1'b1;
-                    stopfr   <= 1'b1;
-                    startfr  <= 1'b1;
-                    trans_timer <= 32'd0;
-                    state    <= READ_WAIT;
-                end
-
-                READ_WAIT: begin
-                    if (ack_error) begin
-                        error_r <= 1'b1;
-                        cnt_delay <= 32'd0;
-                        frame_glitch_streak <= 3'd0;
-                        if (read_error_streak >= read_error_reinit_threshold - 1) begin
-                            // Loi doc thoang qua thi chi retry doc; chi re-init neu loi lien tiep qua nguong.
-                            init_done_r <= 1'b0;
-                            read_error_streak <= 4'd0;
-                            state <= ERROR_ST;
-                        end else begin
-                            read_error_streak <= read_error_streak + 1'b1;
-                            state <= WAIT_SAMPLE;
-                        end
-                    end else if (done) begin
-                        trans_timer <= 32'd0;
-                        error_r      <= 1'b0;
-                        init_done_r  <= 1'b1;
-                        if (!frame_glitch) begin
-                            read_error_streak <= 4'd0;
-                            frame_glitch_streak <= 3'd0;
-                            // data_rd[111:0]: 14 bytes, MSB first
-                            // Byte 0-5: Accel X,Y,Z (bits 111:64)
-                            // Byte 6-7: Temperature (bits 63:48) - bo qua
-                            // Byte 8-13: Gyro X,Y,Z (bits 47:0)
-                            accel_x_r    <= rd_accel_x;
-                            accel_y_r    <= rd_accel_y;
-                            accel_z_r    <= rd_accel_z;
-                            gyro_x_r     <= rd_gyro_x;
-                            gyro_y_r     <= rd_gyro_y;
-                            gyro_z_r     <= rd_gyro_z;
-                            data_valid_r <= 1'b1;
-                            sample_count_r <= sample_count_r + 1'b1;
-                            have_prev_sample <= 1'b1;
-                            state        <= WAIT_SAMPLE;
-                        end else begin
-                            read_error_streak <= 4'd0;
+                        if (!run_armed) begin
                             cnt_delay <= 32'd0;
-                            if (frame_glitch_streak >= frame_glitch_reinit_threshold - 1) begin
-                                // Glitch-only recovery: re-init quietly, do not raise hard error flag.
-                                error_r <= 1'b0;
-                                init_done_r <= 1'b0;
-                                frame_glitch_streak <= 3'd0;
-                                state <= IDLE;
+                        end else if (!startup_done) begin
+                            if (cnt_delay >= startup_delay - 1) begin
+                                cnt_delay    <= 32'd0;
+                                startup_done <= 1'b1;
+                                cfg_step     <= CFG_STEP_PWR_MGMT_1;
+                                error_r      <= 1'b0;
+                                state        <= CFG_LOAD;
                             end else begin
-                                frame_glitch_streak <= frame_glitch_streak + 1'b1;
-                                state <= WAIT_SAMPLE;
+                                cnt_delay <= cnt_delay + 1'b1;
+                            end
+                        end else begin
+                            if (cnt_delay >= retry_delay - 1) begin
+                                cnt_delay <= 32'd0;
+                                cfg_step  <= CFG_STEP_PWR_MGMT_1;
+                                error_r   <= 1'b0;
+                                state     <= CFG_LOAD;
+                            end else begin
+                                cnt_delay <= cnt_delay + 1'b1;
                             end
                         end
-                    end else if (trans_timer >= transaction_timeout - 1) begin
-                        error_r <= 1'b1;
-                        cnt_delay <= 32'd0;
-                        frame_glitch_streak <= 3'd0;
-                        if (read_error_streak >= read_error_reinit_threshold - 1) begin
-                            init_done_r <= 1'b0;
-                            read_error_streak <= 4'd0;
-                            state <= ERROR_ST;
-                        end else begin
-                            read_error_streak <= read_error_streak + 1'b1;
-                            state <= WAIT_SAMPLE;
-                        end
-                    end else begin
-                        trans_timer <= trans_timer + 1'b1;
                     end
-                end
 
-                ERROR_ST: begin
-                    error_r <= 1'b1;
-                    state   <= IDLE;
-                end
+                    CFG_LOAD: begin
+                        r_w <= 1'b0;
 
-                default: state <= IDLE;
-            endcase
+                        case (cfg_step)
+                            CFG_STEP_PWR_MGMT_1: begin
+                                reg_addr <= REG_PWR_MGMT_1;
+                                data_wr  <= 8'h00;
+                            end
+                            CFG_STEP_SMPLRT_DIV: begin
+                                reg_addr <= REG_SMPLRT_DIV;
+                                data_wr  <= cfg_smplrt_div_r;
+                            end
+                            CFG_STEP_CONFIG: begin
+                                reg_addr <= REG_CONFIG;
+                                data_wr  <= {5'b00000, cfg_dlpf_cfg_r};
+                            end
+                            CFG_STEP_GYRO_CONFIG: begin
+                                reg_addr <= REG_GYRO_CONFIG;
+                                data_wr  <= {3'b000, cfg_gyro_fs_sel_r, 3'b000};
+                            end
+                            CFG_STEP_ACCEL_CONFIG: begin
+                                reg_addr <= REG_ACCEL_CONFIG;
+                                data_wr  <= {3'b000, cfg_accel_fs_sel_r, 3'b000};
+                            end
+                            default: begin
+                                reg_addr <= REG_INT_ENABLE;
+                                data_wr  <= cfg_int_enable_r;
+                            end
+                        endcase
+
+                        state <= CFG_REQ;
+                    end
+
+                    CFG_REQ: begin
+                        r_w        <= 1'b0;
+                        stopfr     <= 1'b1;
+                        startfr    <= 1'b1;
+                        trans_timer<= 32'd0;
+                        state      <= CFG_WAIT;
+                    end
+
+                    CFG_WAIT: begin
+                        if (ack_error) begin
+                            error_r     <= 1'b1;
+                            init_done_r <= 1'b0;
+                            cnt_delay   <= 32'd0;
+                            state       <= ERROR_ST;
+                        end else if (done) begin
+                            trans_timer <= 32'd0;
+                            if (cfg_step == CFG_STEP_INT_ENABLE) begin
+                                init_done_r           <= 1'b1;
+                                error_r               <= 1'b0;
+                                read_error_streak     <= 4'd0;
+                                frame_glitch_streak   <= 3'd0;
+                                have_prev_sample      <= 1'b0;
+                                cnt_delay             <= 32'd0;
+                                state                 <= WAIT_SAMPLE;
+                            end else begin
+                                cfg_step <= cfg_step + 1'b1;
+                                state    <= CFG_LOAD;
+                            end
+                        end else if (trans_timer >= transaction_timeout - 1) begin
+                            error_r     <= 1'b1;
+                            init_done_r <= 1'b0;
+                            cnt_delay   <= 32'd0;
+                            state       <= ERROR_ST;
+                        end else begin
+                            trans_timer <= trans_timer + 1'b1;
+                        end
+                    end
+
+                    WAIT_SAMPLE: begin
+                        if (cnt_delay >= sample_delay_r - 1) begin
+                            cnt_delay <= 32'd0;
+                            state     <= READ_REQ;
+                        end else begin
+                            cnt_delay <= cnt_delay + 1'b1;
+                        end
+                    end
+
+                    READ_REQ: begin
+                        reg_addr     <= REG_ACCEL_XOUT_H;
+                        r_w          <= 1'b1;
+                        stopfr       <= 1'b1;
+                        startfr      <= 1'b1;
+                        trans_timer  <= 32'd0;
+                        state        <= READ_WAIT;
+                    end
+
+                    READ_WAIT: begin
+                        if (ack_error) begin
+                            error_r             <= 1'b1;
+                            cnt_delay           <= 32'd0;
+                            frame_glitch_streak <= 3'd0;
+                            if (read_error_streak >= read_error_reinit_threshold - 1) begin
+                                init_done_r        <= 1'b0;
+                                read_error_streak  <= 4'd0;
+                                state              <= ERROR_ST;
+                            end else begin
+                                read_error_streak <= read_error_streak + 1'b1;
+                                state             <= WAIT_SAMPLE;
+                            end
+                        end else if (done) begin
+                            trans_timer <= 32'd0;
+                            error_r     <= 1'b0;
+                            init_done_r <= 1'b1;
+                            if (!frame_glitch) begin
+                                read_error_streak   <= 4'd0;
+                                frame_glitch_streak <= 3'd0;
+                                accel_x_r           <= rd_accel_x;
+                                accel_y_r           <= rd_accel_y;
+                                accel_z_r           <= rd_accel_z;
+                                gyro_x_r            <= rd_gyro_x;
+                                gyro_y_r            <= rd_gyro_y;
+                                gyro_z_r            <= rd_gyro_z;
+                                data_valid_r        <= 1'b1;
+                                sample_count_r      <= sample_count_r + 1'b1;
+                                have_prev_sample    <= 1'b1;
+                                state               <= WAIT_SAMPLE;
+                            end else begin
+                                read_error_streak <= 4'd0;
+                                cnt_delay         <= 32'd0;
+                                if (frame_glitch_streak >= frame_glitch_reinit_threshold - 1) begin
+                                    error_r             <= 1'b0;
+                                    init_done_r         <= 1'b0;
+                                    frame_glitch_streak <= 3'd0;
+                                    startup_done        <= 1'b1;
+                                    state               <= IDLE;
+                                end else begin
+                                    frame_glitch_streak <= frame_glitch_streak + 1'b1;
+                                    state               <= WAIT_SAMPLE;
+                                end
+                            end
+                        end else if (trans_timer >= transaction_timeout - 1) begin
+                            error_r             <= 1'b1;
+                            cnt_delay           <= 32'd0;
+                            frame_glitch_streak <= 3'd0;
+                            if (read_error_streak >= read_error_reinit_threshold - 1) begin
+                                init_done_r       <= 1'b0;
+                                read_error_streak <= 4'd0;
+                                state             <= ERROR_ST;
+                            end else begin
+                                read_error_streak <= read_error_streak + 1'b1;
+                                state             <= WAIT_SAMPLE;
+                            end
+                        end else begin
+                            trans_timer <= trans_timer + 1'b1;
+                        end
+                    end
+
+                    ERROR_ST: begin
+                        error_r <= 1'b1;
+                        state   <= IDLE;
+                    end
+
+                    default: state <= IDLE;
+                endcase
+            end
         end
     end
 endmodule

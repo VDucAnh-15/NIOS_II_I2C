@@ -9,17 +9,6 @@ module example (
 		input  wire  i2c_external_scl_in, //             .scl_in
 		output wire  i2c_external_sda_oe, //             .sda_oe
 		output wire  i2c_external_scl_oe, //             .scl_oe
-		input  wire [15:0] mpu_accel_x,          //      mpu_data.accel_x
-		input  wire [15:0] mpu_accel_y,          //              .accel_y
-		input  wire [15:0] mpu_accel_z,          //              .accel_z
-		input  wire [15:0] mpu_gyro_x,           //              .gyro_x
-		input  wire [15:0] mpu_gyro_y,           //              .gyro_y
-		input  wire [15:0] mpu_gyro_z,           //              .gyro_z
-		input  wire        mpu_data_valid,       //              .data_valid
-		input  wire        mpu_init_done,        //              .init_done
-		input  wire [31:0] mpu_sample_count,     //              .sample_count
-		input  wire        mpu_error,            //              .error
-		input  wire  mpu_trigger_irq,     //  mpu_trigger.irq
 		input  wire  reset_n_reset_n      //      reset_n.reset_n
 	);
 
@@ -69,8 +58,7 @@ module example (
 	wire   [2:0] mm_interconnect_0_timer_0_s1_address;                        // mm_interconnect_0:timer_0_s1_address -> timer_0:address
 	wire         mm_interconnect_0_timer_0_s1_write;                          // mm_interconnect_0:timer_0_s1_write -> timer_0:write_n
 	wire  [15:0] mm_interconnect_0_timer_0_s1_writedata;                      // mm_interconnect_0:timer_0_s1_writedata -> timer_0:writedata
-	wire         i2c_0_intr;                                                  // i2c_0:intr
-	wire         irq_mapper_receiver0_irq;                                    // i2c_0_intr|mpu_trigger_irq -> irq_mapper:receiver0_irq
+	wire         irq_mapper_receiver0_irq;                                    // i2c_0:intr -> irq_mapper:receiver0_irq
 	wire         irq_mapper_receiver1_irq;                                    // jtag_uart_0:av_irq -> irq_mapper:receiver1_irq
 	wire         irq_mapper_receiver2_irq;                                    // timer_0:irq -> irq_mapper:receiver2_irq
 	wire  [31:0] nios2_gen2_0_irq_irq;                                        // irq_mapper:sender_irq -> nios2_gen2_0:irq
@@ -79,150 +67,31 @@ module example (
 	wire         nios2_gen2_0_debug_reset_request_reset;                      // nios2_gen2_0:debug_reset_request -> rst_controller:reset_in1
 	wire         rst_controller_001_reset_out_reset;                          // rst_controller_001:reset_out -> [irq_mapper:reset, mm_interconnect_0:nios2_gen2_0_reset_reset_bridge_in_reset_reset, nios2_gen2_0:reset_n]
 	wire         rst_controller_001_reset_out_reset_req;                      // rst_controller_001:reset_req -> [nios2_gen2_0:reset_req, rst_translator_001:reset_req_in]
-	reg  [15:0] mpu_accel_x_r;
-	reg  [15:0] mpu_accel_y_r;
-	reg  [15:0] mpu_accel_z_r;
-	reg  [15:0] mpu_gyro_x_r;
-	reg  [15:0] mpu_gyro_y_r;
-	reg  [15:0] mpu_gyro_z_r;
-	reg         mpu_new_data;
-	reg  [31:0] mpu_bridge_readdata;
-	reg         gyro_buf_enable;
-	reg         dist_start_req;
-	reg  [31:0] dist_threshold_reg;
-	reg         dist_irq_latch;
 
-	wire        gyro_buf_wr_en;
-	wire        gyro_buf_rd_en;
-	wire [15:0] gyro_buf_x_out;
-	wire [15:0] gyro_buf_y_out;
-	wire [15:0] gyro_buf_z_out;
-	wire        gyro_buf_full;
-	wire        gyro_buf_empty;
-	wire [8:0]  gyro_buf_count;
-
-	wire [31:0] dist_avg;
-	wire        dist_busy;
-	wire        dist_done;
-	wire        dist_threshold_hit;
-
-	assign i2c_external_sda_oe = 1'b0;
-	assign i2c_external_scl_oe = 1'b0;
-	assign i2c_0_intr = 1'b0;
-	assign mm_interconnect_0_i2c_0_csr_readdata = mpu_bridge_readdata;
-	assign gyro_buf_wr_en = mpu_data_valid && gyro_buf_enable;
-	assign irq_mapper_receiver0_irq = dist_irq_latch;
-
-	buffer_gyro_x_y_z #(
-		.BUFFER_DEPTH (256),
-		.ADDR_WIDTH   (8)
-	) u_gyro_buffer (
-		.clk        (clk_clk),
-		.rst        (rst_controller_reset_out_reset),
-		.gyro_x_in  (mpu_gyro_x),
-		.gyro_y_in  (mpu_gyro_y),
-		.gyro_z_in  (mpu_gyro_z),
-		.wr_en      (gyro_buf_wr_en),
-		.rd_en      (gyro_buf_rd_en),
-		.gyro_x_out (gyro_buf_x_out),
-		.gyro_y_out (gyro_buf_y_out),
-		.gyro_z_out (gyro_buf_z_out),
-		.data_ready (),
-		.full       (gyro_buf_full),
-		.empty      (gyro_buf_empty),
-		.count      (gyro_buf_count)
+	altera_avalon_i2c #(
+		.USE_AV_ST       (0),
+		.FIFO_DEPTH      (4),
+		.FIFO_DEPTH_LOG2 (2)
+	) i2c_0 (
+		.clk       (clk_clk),                               //            clock.clk
+		.rst_n     (~rst_controller_reset_out_reset),       //       reset_sink.reset_n
+		.intr      (irq_mapper_receiver0_irq),              // interrupt_sender.irq
+		.addr      (mm_interconnect_0_i2c_0_csr_address),   //              csr.address
+		.read      (mm_interconnect_0_i2c_0_csr_read),      //                 .read
+		.write     (mm_interconnect_0_i2c_0_csr_write),     //                 .write
+		.writedata (mm_interconnect_0_i2c_0_csr_writedata), //                 .writedata
+		.readdata  (mm_interconnect_0_i2c_0_csr_readdata),  //                 .readdata
+		.sda_in    (i2c_external_sda_in),                   //       i2c_serial.sda_in
+		.scl_in    (i2c_external_scl_in),                   //                 .scl_in
+		.sda_oe    (i2c_external_sda_oe),                   //                 .sda_oe
+		.scl_oe    (i2c_external_scl_oe),                   //                 .scl_oe
+		.src_data  (),                                      //      (terminated)
+		.src_valid (),                                      //      (terminated)
+		.src_ready (1'b0),                                  //      (terminated)
+		.snk_data  (16'b0000000000000000),                  //      (terminated)
+		.snk_valid (1'b0),                                  //      (terminated)
+		.snk_ready ()                                       //      (terminated)
 	);
-
-	distance_calculator #(
-		.BUFFER_DEPTH (256),
-		.ADDR_WIDTH   (8)
-	) u_distance_calculator (
-		.clk                (clk_clk),
-		.rst                (rst_controller_reset_out_reset),
-		.start_calc         (dist_start_req),
-		.busy               (dist_busy),
-		.done               (dist_done),
-		.buf_rd_en          (gyro_buf_rd_en),
-		.gyro_x_data        (gyro_buf_x_out),
-		.gyro_y_data        (gyro_buf_y_out),
-		.gyro_z_data        (gyro_buf_z_out),
-		.buf_empty          (gyro_buf_empty),
-		.buf_count          (gyro_buf_count),
-		.distance_avg       (dist_avg),
-		.threshold_exceeded (dist_threshold_hit)
-	);
-
-	always @(posedge clk_clk or posedge rst_controller_reset_out_reset) begin
-		if (rst_controller_reset_out_reset) begin
-			mpu_accel_x_r   <= 16'd0;
-			mpu_accel_y_r   <= 16'd0;
-			mpu_accel_z_r   <= 16'd0;
-			mpu_gyro_x_r    <= 16'd0;
-			mpu_gyro_y_r    <= 16'd0;
-			mpu_gyro_z_r    <= 16'd0;
-			mpu_new_data    <= 1'b0;
-			gyro_buf_enable <= 1'b1;
-			dist_start_req  <= 1'b0;
-			dist_threshold_reg <= 32'd1000;
-			dist_irq_latch  <= 1'b0;
-		end else begin
-			dist_start_req <= 1'b0;
-
-			if (mpu_data_valid) begin
-				mpu_accel_x_r   <= mpu_accel_x;
-				mpu_accel_y_r   <= mpu_accel_y;
-				mpu_accel_z_r   <= mpu_accel_z;
-				mpu_gyro_x_r    <= mpu_gyro_x;
-				mpu_gyro_y_r    <= mpu_gyro_y;
-				mpu_gyro_z_r    <= mpu_gyro_z;
-				mpu_new_data    <= 1'b1;
-			end
-
-			if (mm_interconnect_0_i2c_0_csr_write &&
-			    (mm_interconnect_0_i2c_0_csr_address == 4'h0) &&
-			    mm_interconnect_0_i2c_0_csr_writedata[0]) begin
-				mpu_new_data <= 1'b0;
-			end
-
-			if (mm_interconnect_0_i2c_0_csr_write &&
-			    (mm_interconnect_0_i2c_0_csr_address == 4'h8)) begin
-				gyro_buf_enable <= mm_interconnect_0_i2c_0_csr_writedata[0];
-				if (mm_interconnect_0_i2c_0_csr_writedata[1] && !dist_busy) begin
-					dist_start_req <= 1'b1;
-				end
-				if (mm_interconnect_0_i2c_0_csr_writedata[2]) begin
-					dist_irq_latch <= 1'b0;
-				end
-			end
-
-			if (mm_interconnect_0_i2c_0_csr_write &&
-			    (mm_interconnect_0_i2c_0_csr_address == 4'h9)) begin
-				dist_threshold_reg <= mm_interconnect_0_i2c_0_csr_writedata;
-			end
-
-			if (dist_done && (dist_avg > dist_threshold_reg)) begin
-				dist_irq_latch <= 1'b1;
-			end
-		end
-	end
-
-	always @(*) begin
-		case (mm_interconnect_0_i2c_0_csr_address)
-			4'h0: mpu_bridge_readdata = {28'd0, dist_irq_latch, mpu_error, mpu_init_done, mpu_new_data};
-			4'h1: mpu_bridge_readdata = {{16{mpu_accel_x_r[15]}}, mpu_accel_x_r};
-			4'h2: mpu_bridge_readdata = {{16{mpu_accel_y_r[15]}}, mpu_accel_y_r};
-			4'h3: mpu_bridge_readdata = {{16{mpu_accel_z_r[15]}}, mpu_accel_z_r};
-			4'h4: mpu_bridge_readdata = {{16{mpu_gyro_x_r[15]}}, mpu_gyro_x_r};
-			4'h5: mpu_bridge_readdata = {{16{mpu_gyro_y_r[15]}}, mpu_gyro_y_r};
-			4'h6: mpu_bridge_readdata = {{16{mpu_gyro_z_r[15]}}, mpu_gyro_z_r};
-			4'h7: mpu_bridge_readdata = mpu_sample_count;
-			4'h8: mpu_bridge_readdata = {24'd0, dist_irq_latch, gyro_buf_full, gyro_buf_empty, (dist_avg > dist_threshold_reg), dist_done, dist_busy, gyro_buf_enable};
-			4'h9: mpu_bridge_readdata = dist_threshold_reg;
-			4'hA: mpu_bridge_readdata = dist_avg;
-			4'hB: mpu_bridge_readdata = {23'd0, gyro_buf_count};
-			default: mpu_bridge_readdata = 32'd0;
-		endcase
-	end
 
 	example_jtag_uart_0 jtag_uart_0 (
 		.clk            (clk_clk),                                                     //               clk.clk
