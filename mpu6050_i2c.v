@@ -16,6 +16,7 @@ module mpu6050_i2c(
     output wire        data_valid,
     output wire        init_done,
     output wire [31:0] sample_count,
+    output wire        trigger_irq,
     output wire        error,
     inout  wire        sda,
     inout  wire        scl
@@ -25,10 +26,12 @@ module mpu6050_i2c(
     parameter startup_delay = 5000000;  // delay khoi dong cam bien ~100ms @50MHz
     parameter retry_delay   = 500000;   // delay retry sau loi ~10ms @50MHz
     parameter transaction_timeout = 5000000; // timeout moi transaction ~100ms @50MHz
-    parameter read_error_reinit_threshold = 8; // so lan loi doc lien tiep truoc khi re-init
-    parameter frame_glitch_reinit_threshold = 8; // so khung glitch lien tiep truoc khi re-init
+    parameter read_error_reinit_threshold = 8; //1501 so lan loi doc lien tiep truoc khi re-init
+    parameter frame_glitch_reinit_threshold = 8; // so khung glitch lien tiep truoc khi bo moc so sanh prev sample
     parameter [16:0] GLITCH_ACCEL_DELTA_THR = 17'd8192;
     parameter [16:0] GLITCH_GYRO_DELTA_THR  = 17'd12288;
+    parameter [15:0] GYRO_THRESHOLD_DEFAULT  = 16'd500;
+    parameter [7:0]   GYRO_BUF_SIZE          = 8'd16;
 
     // Tham so cau hinh MPU6050
     parameter [7:0] CFG_SMPLRT_DIV   = 8'd7;   // Fs = 1kHz/(1+CFG_SMPLRT_DIV) khi DLPF bat
@@ -70,6 +73,7 @@ module mpu6050_i2c(
     reg [3:0]  read_error_streak;
     reg [2:0]  frame_glitch_streak;
     reg        have_prev_sample;
+    reg [7:0]  cfg_pwr_mgmt_1_r;
     reg [7:0]  cfg_smplrt_div_r;
     reg [2:0]  cfg_dlpf_cfg_r;
     reg [1:0]  cfg_accel_fs_sel_r;
@@ -114,6 +118,14 @@ module mpu6050_i2c(
     wire [15:0] abs_gx = rd_gyro_x[15]  ? (~rd_gyro_x  + 1'b1) : rd_gyro_x;
     wire [15:0] abs_gy = rd_gyro_y[15]  ? (~rd_gyro_y  + 1'b1) : rd_gyro_y;
     wire [15:0] abs_gz = rd_gyro_z[15]  ? (~rd_gyro_z  + 1'b1) : rd_gyro_z;
+    wire [15:0] gyro_sample_sum = abs_gx + abs_gy + abs_gz;
+    wire [15:0] gyro_buf_old = gyro_buf[gyro_wr_idx];
+    wire [31:0] gyro_sum_next = (gyro_buf_count == GYRO_BUF_SIZE)
+                              ? (gyro_sum_r - gyro_buf_old + gyro_sample_sum)
+                              : (gyro_sum_r + gyro_sample_sum);
+    wire [15:0] gyro_avg_next = (gyro_buf_count == 0)
+                              ? 16'd0
+                              : (gyro_sum_next / (gyro_buf_count == GYRO_BUF_SIZE ? GYRO_BUF_SIZE : (gyro_buf_count + 1'b1)));
 
     // Magnitudes near full-scale across many channels are very unlikely in normal motion.
     wire large_ax = (abs_ax >= 16'h7000);
@@ -167,6 +179,14 @@ module mpu6050_i2c(
     reg        init_done_r;
     reg [31:0] sample_count_r;
     reg        error_r;
+    reg        trigger_irq_r;
+    reg [15:0] gyro_buf [0:15];
+    reg [7:0]  gyro_wr_idx;
+    reg [7:0]  gyro_buf_count;
+    reg [15:0] gyro_threshold_r;
+    reg [31:0] gyro_sum_r;
+    reg [15:0] gyro_avg_r;
+    integer    i;
 
     i2c_master #(
         .divider      (divider),
@@ -195,10 +215,11 @@ module mpu6050_i2c(
     assign gyro_x     = gyro_x_r;
     assign gyro_y     = gyro_y_r;
     assign gyro_z     = gyro_z_r;
-    assign data_valid = data_valid_r;
-    assign init_done  = init_done_r;
+    assign data_valid  = data_valid_r;
+    assign init_done   = init_done_r;
     assign sample_count = sample_count_r;
-    assign error      = error_r;
+    assign trigger_irq = trigger_irq_r;
+    assign error       = error_r;
 
     always @(posedge clk_sys or negedge rst) begin
         if (!rst) begin
@@ -211,6 +232,7 @@ module mpu6050_i2c(
             read_error_streak <= 4'd0;
             frame_glitch_streak <= 3'd0;
             have_prev_sample <= 1'b0;
+            cfg_pwr_mgmt_1_r <= 8'h00;
             cfg_smplrt_div_r <= CFG_SMPLRT_DIV;
             cfg_dlpf_cfg_r <= CFG_DLPF_CFG;
             cfg_accel_fs_sel_r <= CFG_ACCEL_FS_SEL;
@@ -219,6 +241,12 @@ module mpu6050_i2c(
             sample_delay_r <= sample_delay;
             glitch_accel_delta_thr_r <= GLITCH_ACCEL_DELTA_THR;
             glitch_gyro_delta_thr_r <= GLITCH_GYRO_DELTA_THR;
+            gyro_threshold_r <= GYRO_THRESHOLD_DEFAULT;
+            gyro_wr_idx <= 8'd0;
+            gyro_buf_count <= 8'd0;
+            gyro_sum_r <= 32'd0;
+            gyro_avg_r <= 16'd0;
+            trigger_irq_r <= 1'b0;
             r_w          <= 1'b0;
             reg_addr     <= 8'h00;
             data_wr      <= 8'h00;
@@ -254,7 +282,9 @@ module mpu6050_i2c(
                 data_wr              <= 8'h00;
                 init_done_r          <= 1'b0;
                 error_r              <= 1'b0;
+                trigger_irq_r        <= 1'b0;
             end else if (cfg_start) begin
+                cfg_pwr_mgmt_1_r      <= cfg_mpu_cfg0[30:23];
                 cfg_smplrt_div_r        <= cfg_mpu_cfg0[7:0];
                 cfg_dlpf_cfg_r          <= cfg_mpu_cfg0[10:8];
                 cfg_accel_fs_sel_r      <= cfg_mpu_cfg0[12:11];
@@ -263,6 +293,12 @@ module mpu6050_i2c(
                 sample_delay_r          <= (cfg_mpu_cfg1 != 32'd0) ? cfg_mpu_cfg1 : sample_delay;
                 glitch_accel_delta_thr_r<= (cfg_mpu_cfg2[16:0] != 17'd0) ? cfg_mpu_cfg2[16:0] : GLITCH_ACCEL_DELTA_THR;
                 glitch_gyro_delta_thr_r <= (cfg_mpu_cfg3[16:0] != 17'd0) ? cfg_mpu_cfg3[16:0] : GLITCH_GYRO_DELTA_THR;
+                gyro_threshold_r        <= (cfg_mpu_cfg3[15:0] != 16'd0) ? cfg_mpu_cfg3[15:0] : GYRO_THRESHOLD_DEFAULT;
+                gyro_wr_idx             <= 8'd0;
+                gyro_buf_count          <= 8'd0;
+                gyro_sum_r              <= 32'd0;
+                gyro_avg_r              <= 16'd0;
+                trigger_irq_r           <= 1'b0;
                 state                <= IDLE;
                 cfg_step             <= CFG_STEP_PWR_MGMT_1;
                 cnt_delay            <= 32'd0;
@@ -312,7 +348,7 @@ module mpu6050_i2c(
                         case (cfg_step)
                             CFG_STEP_PWR_MGMT_1: begin
                                 reg_addr <= REG_PWR_MGMT_1;
-                                data_wr  <= 8'h00;
+                                data_wr  <= cfg_pwr_mgmt_1_r;
                             end
                             CFG_STEP_SMPLRT_DIV: begin
                                 reg_addr <= REG_SMPLRT_DIV;
@@ -424,20 +460,33 @@ module mpu6050_i2c(
                                 data_valid_r        <= 1'b1;
                                 sample_count_r      <= sample_count_r + 1'b1;
                                 have_prev_sample    <= 1'b1;
+                                gyro_sum_r          <= gyro_sum_next;
+                                gyro_buf[gyro_wr_idx] <= gyro_sample_sum;
+                                gyro_wr_idx         <= gyro_wr_idx + 1'b1;
+                                if (gyro_buf_count < GYRO_BUF_SIZE)
+                                    gyro_buf_count <= gyro_buf_count + 1'b1;
+                                gyro_avg_r          <= gyro_avg_next;
+                                trigger_irq_r       <= (gyro_avg_next >= gyro_threshold_r);
                                 state               <= WAIT_SAMPLE;
                             end else begin
+                                /*
+                                 * Data plausibility glitches are treated as dropped samples.
+                                 * Re-initializing the sensor here makes the runtime unstable
+                                 * under short bursts of corrupted frames, while the I2C link
+                                 * itself is still healthy. After enough consecutive bad frames
+                                 * we only clear the previous-sample reference so jump-based
+                                 * detection can recover on the next clean frame.
+                                 */
                                 read_error_streak <= 4'd0;
                                 cnt_delay         <= 32'd0;
+                                trigger_irq_r     <= 1'b0;
                                 if (frame_glitch_streak >= frame_glitch_reinit_threshold - 1) begin
-                                    error_r             <= 1'b0;
-                                    init_done_r         <= 1'b0;
                                     frame_glitch_streak <= 3'd0;
-                                    startup_done        <= 1'b1;
-                                    state               <= IDLE;
+                                    have_prev_sample    <= 1'b0;
                                 end else begin
                                     frame_glitch_streak <= frame_glitch_streak + 1'b1;
-                                    state               <= WAIT_SAMPLE;
                                 end
+                                state <= WAIT_SAMPLE;
                             end
                         end else if (trans_timer >= transaction_timeout - 1) begin
                             error_r             <= 1'b1;

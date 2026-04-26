@@ -7,7 +7,7 @@
 module distance_calculator #(
     parameter BUFFER_DEPTH = 256,
     parameter ADDR_WIDTH   = 8,
-    parameter THRESHOLD    = 1000           // Nguong so sanh
+    parameter DEFAULT_THRESHOLD = 1000      // Nguong mac dinh sau reset
 )(
     input  wire        clk,
     input  wire        rst,
@@ -24,6 +24,7 @@ module distance_calculator #(
     input  wire [15:0] gyro_z_data,
     input  wire        buf_empty,
     input  wire [ADDR_WIDTH:0] buf_count,
+    input  wire [31:0] threshold,
     
     // Ket qua
     output reg [31:0]  distance_avg,        // D trung binh
@@ -54,6 +55,8 @@ module distance_calculator #(
     reg [31:0] sum_sq;                  // X² + Y² + Z²
     reg [31:0] sqrt_result;             // sqrt(sum_sq)
     reg [47:0] distance_sum;            // Tong D cua tat ca mau
+    reg [31:0] threshold_latched;
+    reg [31:0] avg_result;
 
     // Integer sqrt (restoring), returns floor(sqrt(value)).
     function [31:0] int_sqrt;
@@ -85,6 +88,9 @@ module distance_calculator #(
     wire [15:0] abs_x = latch_x[15] ? (~latch_x + 1'b1) : latch_x;
     wire [15:0] abs_y = latch_y[15] ? (~latch_y + 1'b1) : latch_y;
     wire [15:0] abs_z = latch_z[15] ? (~latch_z + 1'b1) : latch_z;
+    wire [31:0] avg_result_next = (total_samples == BUFFER_DEPTH) ? (distance_sum >> ADDR_WIDTH) :
+                                  (total_samples != 0)           ? (distance_sum / total_samples) :
+                                                                    32'd0;
     
     // =========================================================================
     // FSM chinh
@@ -108,6 +114,8 @@ module distance_calculator #(
             distance_sum       <= 48'd0;
             distance_avg       <= 32'd0;
             threshold_exceeded <= 1'b0;
+            threshold_latched  <= DEFAULT_THRESHOLD;
+            avg_result         <= 32'd0;
         end else begin
             buf_rd_en <= 1'b0;
             done      <= 1'b0;
@@ -119,6 +127,8 @@ module distance_calculator #(
                         sample_idx    <= 0;
                         total_samples <= buf_count;
                         distance_sum  <= 48'd0;
+                        avg_result    <= 32'd0;
+                        threshold_latched <= threshold;
                         state         <= READ_SAMPLE;
                     end
                 end
@@ -169,18 +179,14 @@ module distance_calculator #(
                 
                 CALC_AVG: begin
                     // Tinh trung binh: distance_sum / total_samples
-                    if (total_samples == 9'd256) begin
-                        distance_avg <= distance_sum >> 8;
-                    end else if (total_samples != 0) begin
-                        distance_avg <= distance_sum / total_samples;
-                    end else begin
-                        distance_avg <= 32'd0;
-                    end
+                    avg_result <= avg_result_next;
+                    distance_avg <= avg_result_next;
+                    threshold_exceeded <= (avg_result_next > threshold_latched);
                     state <= FINISH;
                 end
                 
                 FINISH: begin
-                    threshold_exceeded <= (distance_avg > THRESHOLD);
+                    distance_avg <= avg_result;
                     busy <= 1'b0;
                     done <= 1'b1;
                     state <= IDLE;
