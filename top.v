@@ -61,10 +61,12 @@ module top (
     wire        calc_start_pulse;
     wire        trigger_irq_r;
     wire        threshold_irq_level;
+    wire [7:0]  irq_export_bus;
 
     assign rst_proc   = ~reset_n_reset_n || !sys_enable || start_pulse;
     assign threshold_irq_level = threshold_exceeded;
-    assign trigger_irq = threshold_irq_level;
+    assign irq_export_bus = {6'b0, trigger_irq_r, threshold_irq_level};
+    assign trigger_irq = trigger_irq_r;
     assign ledr0 = threshold_irq_level;
 
     // Internal open-drain style bus between the Nios2 I2C master and the
@@ -213,7 +215,7 @@ module top (
         .i2c_external_scl_in (i2c_external_scl_in),
         .i2c_external_sda_oe (i2c_external_sda_oe),
         .i2c_external_scl_oe (i2c_external_scl_oe),
-        .irq_export          ({7'b0, threshold_irq_level})
+        .irq_export          (irq_export_bus)
     );
 
 endmodule
